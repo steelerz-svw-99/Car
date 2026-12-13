@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tankbuch</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="Tankbuch">
+<meta name="theme-color" content="#0b6e5f">
 <meta name="claude:search" content="Ein Tankbuch fürs Handy. Man trägt Kilometerstand, Liter und Preis ein und sieht Verbrauch je 100 km, Kosten, Verlauf und Diagramme. Die Einträge lassen sich nach Excel exportieren.">
 <style>
 :root{--bg:#eef1f4;--card:#fff;--ink:#14202b;--dim:#5b6a78;--line:#d5dce3;--acc:#0b6e5f;--onacc:#fff;--amb:#b45309;--bad:#b42318;color-scheme:light}
@@ -54,6 +58,7 @@ section[hidden]{display:none}
 <button type="button" class="wide" id="clear">Eingabe zurücksetzen</button>
 <button type="button" class="wide" id="cancel" hidden>Bearbeiten abbrechen</button>
 </form>
+<div id="backup" class="warn" hidden>Dein letztes Backup ist über 30 Tage alt oder fehlt. Exportiere im Tab Verlauf nach Excel.</div>
 <div id="msg" role="status">Daten werden geladen…</div>
 </section>
 <section data-tab="info">
@@ -148,6 +153,8 @@ function render(){
   chart($("c3"),r.map(e=>({x:short(e),y:e.cost})),0);
   chart($("c4"),r.filter(e=>e.dist!=null).map(e=>({x:short(e),y:e.dist})),0);
   extras(r);
+  backupHint();
+  $("km").placeholder=last?"zuletzt "+nf(last.km,0):"";
   chart($("c5"),group(r,7).map(x=>({x:x.k.slice(5,7)+"/"+x.k.slice(2,4),y:x.cost})),0);
   const yk=yearKm(r);
   $("years").replaceChildren(yk.length?table(["Jahr","Real km","Hochgerechnet km"],yk.map(x=>[x.y,nf(x.real,0),x.proj!=null?nf(x.proj,0):x.current?"ab 30 Tagen":"–"])):el("div","Noch keine Werte.","sub"));
@@ -212,6 +219,11 @@ function yearly(r){
   return days<30?null:(b.km-a.km)/days*365;
 }
 async function removeAll(){persist([])}
+const BKEY="tankbuch-backup";
+function backupHint(){
+  let t=0;try{t=Number(localStorage.getItem(BKEY))||0}catch(e){}
+  $("backup").hidden=!(items.length&&Date.now()-t>30*864e5);
+}
 function show(tab){
   document.querySelectorAll("section[data-tab]").forEach(x=>x.hidden=x.dataset.tab!==tab);
   document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-selected",b.dataset.go===tab));
@@ -255,8 +267,8 @@ $("f").onsubmit=async ev=>{
   const km=num($("km").value,true),liter=num($("liter").value),p=num($("preis").value),date=$("datum").value;
   if(!(km>0&&liter>0&&p>0))return say("Bitte Kilometerstand, Liter und Preis als Zahlen eintragen.",true);
   const others=items.filter(e=>e.id!==editId);
-  if(others.some(e=>e.km===km||(date&&e.date&&((e.date<date&&e.km>km)||(e.date>date&&e.km<km)))))
-    return say("Kilometerstand passt nicht zu Datum und früheren Einträgen. Bitte prüfen.",true);
+  const bad=others.find(e=>e.km===km||(date&&e.date&&(((e.date<date||(!editId&&e.date===date))&&e.km>km)||(e.date>date&&e.km<km))));
+  if(bad)return say("Passt nicht zum Eintrag vom "+(deDate(bad.date)||"ohne Datum")+" mit "+nf(bad.km,0)+" km: "+(bad.km===km?"Dieser Kilometerstand ist schon gespeichert.":bad.km>km?"Dein Kilometerstand muss höher sein.":"Dein Kilometerstand muss niedriger sein, weil dein Datum davor liegt."),true);
   const cost=Math.round(($("mode").value==="liter"?p*liter:p)*100)/100;
   const entry={km,liter,cost,date,partial:$("teil").checked,station:$("station").value.trim()};
   $("save").disabled=true;say("Wird gespeichert…");
@@ -277,6 +289,8 @@ $("xlsx").onclick=async()=>{
   const link=el("a");link.href=URL.createObjectURL(blob);link.download="Tankbuch_"+today()+".xlsx";
   document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),10000);
   $("xmsg").textContent="Export erstellt.";
+  try{localStorage.setItem(BKEY,Date.now())}catch(e){}
+  backupHint();
 };
 $("imp").onchange=async()=>{
   const file=$("imp").files[0];if(!file)return;
@@ -297,6 +311,7 @@ $("imp").onchange=async()=>{
 try{items=(JSON.parse(localStorage.getItem(KEY))||[]).map(e=>({...e,date:isoDate(e.date)}));$("save").disabled=false;say("")}
 catch(e){say("Speicher nicht verfügbar. Bitte nicht im privaten Modus öffnen.",true)}
 render();
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
 </script>
 </body>
