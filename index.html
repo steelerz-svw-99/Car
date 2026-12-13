@@ -134,6 +134,18 @@ function chart(host,data,d){
     const h=x.y/max*105,X=i*step+4,c=X+(step-8)/2;
     return `<rect x="${X}" y="${135-h}" width="${step-8}" height="${h}" rx="3" fill="var(--${host.id==="c1"||host.id==="c4"?"acc":"amb"})"/><text x="${c}" y="${129-h}" text-anchor="middle">${nf(x.y,d)}</text><text x="${c}" y="150" text-anchor="middle">${x.x}</text>`}).join("")+"</svg>";
 }
+// Liniendiagramm; avg zeichnet eine gestrichelte Durchschnittslinie
+function line(host,data,d,color,avg){
+  if(!data.length){host.innerHTML='<div class="sub">Noch keine Werte.</div>';return}
+  const v=data.slice(-10),all=v.map(x=>x.y).concat(avg==null?[]:[avg]);
+  let lo=Math.min(...all),hi=Math.max(...all);const pad=(hi-lo)*.1||hi*.05;lo-=pad;hi+=pad;
+  const X=i=>v.length===1?170:22+i*296/(v.length-1),Y=y=>130-(y-lo)/(hi-lo)*105;
+  let g=`<polyline points="${v.map((x,i)=>X(i)+","+Y(x.y)).join(" ")}" fill="none" stroke="var(--${color})" stroke-width="2.5" stroke-linejoin="round"/>`;
+  if(avg!=null)g+=`<line x1="10" x2="330" y1="${Y(avg)}" y2="${Y(avg)}" stroke="var(--dim)" stroke-dasharray="5 4"/>`;
+  g+=v.map((x,i)=>`<circle cx="${X(i)}" cy="${Y(x.y)}" r="3.5" fill="var(--${color})"/><text x="${X(i)}" y="${Y(x.y)-8}" text-anchor="middle">${nf(x.y,d)}</text>`+
+    (v.length<7||(v.length-1-i)%2===0?`<text x="${X(i)}" y="152" text-anchor="middle">${x.x}</text>`:"")).join("");
+  host.innerHTML=`<svg viewBox="0 0 340 160" role="img" aria-label="Liniendiagramm">${g}</svg>`+(avg==null?"":`<div class="sub">Gestrichelt: Durchschnitt ${nf(avg,d)}</div>`);
+}
 const short=e=>e.date?deDate(e.date).slice(0,6):"";
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
 function render(){
@@ -148,8 +160,8 @@ function render(){
     ["Hochrechnung pro Jahr",yearly(r)!=null&&last.avgCost!=null?nf(yearly(r)*last.avgCost/100,0)+" €":"ab 30 Tagen"],
     ["Liter gesamt",nf(lit)],["Ø Preis pro Liter",lit?nf(cost/lit,3)+" €":"–"]
   ].map(([k,v])=>{const d=el("div");d.append(el("dt",k),el("dd",v));return d}));
-  chart($("c1"),r.filter(e=>e.cons!=null).map(e=>({x:short(e),y:e.cons})),1);
-  chart($("c2"),r.map(e=>({x:short(e),y:e.ppl})),2);
+  line($("c1"),r.filter(e=>e.cons!=null).map(e=>({x:short(e),y:e.cons})),1,"acc",last?last.avg:null);
+  line($("c2"),r.map(e=>({x:short(e),y:e.ppl})),3,"amb");
   chart($("c3"),r.map(e=>({x:short(e),y:e.cost})),0);
   chart($("c4"),r.filter(e=>e.dist!=null).map(e=>({x:short(e),y:e.dist})),0);
   extras(r);
