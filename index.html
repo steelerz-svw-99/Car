@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tankbuch</title>
+<meta name="claude:search" content="Ein Tankbuch fürs Handy. Man trägt Kilometerstand, Liter und Preis ein und sieht Verbrauch je 100 km, Kosten, Verlauf und Diagramme. Die Einträge lassen sich nach Excel exportieren.">
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#14202b;--dim:#5b6a78;--line:#d5dce3;--acc:#0b6e5f;--onacc:#fff;--amb:#b45309;--bad:#b42318;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f161c;--card:#19232c;--ink:#e8eef3;--dim:#93a3b1;--line:#2c3a46;--acc:#3fc0a8;--onacc:#06201b;--amb:#f0a64a;--bad:#ff8a7e;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f161c;--card:#19232c;--ink:#e8eef3;--dim:#93a3b1;--line:#2c3a46;--acc:#3fc0a8;--onacc:#06201b;--amb:#f0a64a;--bad:#ff8a7e;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:480px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+h1{font-size:1.4rem;margin:0}h2{font-size:1rem;margin:0 0 10px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+label{display:block;font-size:.85rem;color:var(--dim)}
+input,select{width:100%;margin-top:3px;padding:11px;font:inherit;font-size:1.15rem;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px}
+input[type=checkbox]{width:22px;height:22px;margin:0 8px 0 0;vertical-align:middle;accent-color:var(--acc)}
+form{display:grid;grid-template-columns:1fr 1fr;gap:10px}.wide{grid-column:1/-1}
+button{font:inherit;padding:11px 14px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer}
+button.main{background:var(--acc);border-color:var(--acc);color:var(--onacc);font-weight:600}
+button:disabled{opacity:.5}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#msg{min-height:1.4em;font-size:.9rem}.err{color:var(--bad)}
+.big{font-size:2.6rem;font-weight:700;color:var(--acc);line-height:1.1}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 0}.stats div{border-top:1px solid var(--line);padding-top:6px}
+.stats dt{font-size:.8rem;color:var(--dim)}.stats dd{margin:0;font-weight:600}
+svg{width:100%;height:auto;display:block}svg text{fill:var(--dim);font-size:11px}
+ul{list-style:none;margin:0;padding:0}li{border-top:1px solid var(--line);padding:10px 0}
+.row{display:flex;justify-content:space-between;gap:8px}.sub{font-size:.85rem;color:var(--dim)}
+.act{display:flex;gap:8px;margin-top:6px}.act button{padding:5px 10px;font-size:.85rem}
+</style>
+</head>
+<body>
+<main>
+<h1>Tankbuch</h1>
+<section>
+<h2 id="formTitle">Neue Tankfüllung</h2>
+<form id="f" novalidate>
+<label>Kilometerstand<input id="km" inputmode="numeric" autocomplete="off"></label>
+<label>Liter<input id="liter" inputmode="decimal" autocomplete="off"></label>
+<label>Preis in €<input id="preis" inputmode="decimal" autocomplete="off"></label>
+<label>Preis ist<select id="mode"><option value="total">Gesamtbetrag</option><option value="liter">pro Liter</option></select></label>
+<label class="wide">Datum<input id="datum" type="date"></label>
+<label class="wide"><input id="teil" type="checkbox">Nicht vollgetankt</label>
+<button class="main wide" id="save" disabled>Speichern</button>
+<button type="button" class="wide" id="cancel" hidden>Bearbeiten abbrechen</button>
+</form>
+<div id="msg" role="status">Daten werden geladen…</div>
+</section>
+<section>
+<div class="sub">Durchschnittsverbrauch</div>
+<div class="big" id="avg">–</div>
+<div class="sub">Liter pro 100 km</div>
+<dl class="stats" id="stats"></dl>
+</section>
+<section><h2>Verbrauch (l/100 km)</h2><div id="c1"></div></section>
+<section><h2>Preis pro Liter (€)</h2><div id="c2"></div></section>
+<section>
+<h2>Verlauf</h2>
+<ul id="list"></ul>
+<button class="wide" id="xlsx" hidden>Als Excel exportieren</button>
+<label style="margin-top:12px">Backup einlesen (exportierte Excel-Datei)<input id="imp" type="file" accept=".xlsx"></label>
+<div id="xmsg" class="sub" role="status"></div>
+</section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const KEY="tankbuch-eintraege";
+let items=[],editId=null,armed=null;
+// Speicher: nur auf diesem Gerät, in diesem Browser
+function persist(next){localStorage.setItem(KEY,JSON.stringify(next));items=next;render()}
+const col={doc:id=>({
+  set:async e=>persist([...items.filter(x=>x.id!==id),{id,...e}]),
+  delete:async()=>persist(items.filter(x=>x.id!==id))})};
+const nf=(v,d=2)=>v==null?"–":v.toLocaleString("de-DE",{minimumFractionDigits:d,maximumFractionDigits:d});
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const deDate=s=>s?s.split("-").reverse().join("."):"";
+const say=(t,bad)=>{$("msg").textContent=t;$("msg").className=bad?"err":""};
+function num(s,whole){s=s.trim().replace(/\s/g,"");if(whole)s=s.replace(/\./g,"");else if(s.includes(","))s=s.replace(/\./g,"").replace(",",".");return /^\d+(\.\d+)?$/.test(s)?Number(s):NaN}
+$("datum").value=today();
+try{$("mode").value=localStorage.getItem("mode")||"total"}catch(e){}
+$("mode").onchange=()=>{try{localStorage.setItem("mode",$("mode").value)}catch(e){}};
+
+function calc(){
+  const rows=[...items].sort((a,b)=>a.km-b.km);
+  let prev=null,full=null,l=0,c=0,sk=0,sl=0,sc=0;
+  return rows.map(e=>{
+    const r={...e,dist:prev==null?null:e.km-prev,ppl:e.cost/e.liter,cons:null,c100:null};
+    prev=e.km;
+    if(full!=null){l+=e.liter;c+=e.cost}
+    if(!e.partial){
+      if(full!=null){const d=e.km-full;r.cons=l/d*100;r.c100=c/d*100;sk+=d;sl+=l;sc+=c}
+      full=e.km;l=0;c=0;
+    }
+    r.avg=sk?sl/sk*100:null;r.avgCost=sk?sc/sk*100:null;
+    return r;
+  });
+}
+function chart(host,data,d){
+  if(!data.length){host.innerHTML='<div class="sub">Noch keine Werte.</div>';return}
+  const v=data.slice(-10),max=Math.max(...v.map(x=>x.y)),w=340,step=w/10;
+  host.innerHTML=`<svg viewBox="0 0 ${w} 160" role="img" aria-label="Säulendiagramm">`+v.map((x,i)=>{
+    const h=x.y/max*105,X=i*step+4,c=X+(step-8)/2;
+    return `<rect x="${X}" y="${135-h}" width="${step-8}" height="${h}" rx="3" fill="var(--${host.id==="c1"?"acc":"amb"})"/><text x="${c}" y="${129-h}" text-anchor="middle">${nf(x.y,d)}</text><text x="${c}" y="150" text-anchor="middle">${x.x}</text>`}).join("")+"</svg>";
+}
+const short=e=>e.date?deDate(e.date).slice(0,6):"";
+function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
+function render(){
+  const r=calc(),last=r[r.length-1];
+  $("avg").textContent=nf(last?last.avg:null);
+  const cost=r.reduce((s,e)=>s+e.cost,0),lit=r.reduce((s,e)=>s+e.liter,0);
+  const lastCons=[...r].reverse().find(e=>e.cons!=null);
+  $("stats").replaceChildren(...[
+    ["Letzter Verbrauch",lastCons?nf(lastCons.cons)+" l":"–"],["Kosten je 100 km",last&&last.avgCost!=null?nf(last.avgCost)+" €":"–"],
+    ["Gefahrene km",r.length?nf(last.km-r[0].km,0):"–"],["Ausgaben gesamt",nf(cost)+" €"],
+    ["Liter gesamt",nf(lit)],["Ø Preis pro Liter",lit?nf(cost/lit,3)+" €":"–"]
+  ].map(([k,v])=>{const d=el("div");d.append(el("dt",k),el("dd",v));return d}));
+  chart($("c1"),r.filter(e=>e.cons!=null).map(e=>({x:short(e),y:e.cons})),1);
+  chart($("c2"),r.map(e=>({x:short(e),y:e.ppl})),2);
+  $("list").replaceChildren(...[...r].reverse().map(e=>{
+    const li=el("li"),a=el("div",null,"row"),act=el("div",null,"act");
+    a.append(el("strong",nf(e.km,0)+" km"),el("span",e.cons!=null?nf(e.cons)+" l/100 km":e.partial?"Teilfüllung":"–"));
+    const ed=el("button","Ändern"),del=el("button",armed===e.id?"Wirklich löschen?":"Löschen",armed===e.id?"err":"");
+    ed.onclick=()=>edit(e);
+    del.onclick=async()=>{
+      if(armed!==e.id){armed=e.id;render();return}
+      armed=null;
+      try{await col.doc(e.id).delete();if(editId===e.id)reset();say("Eintrag gelöscht.")}catch(x){say("Löschen hat nicht geklappt. Bitte erneut versuchen.",true)}
+    };
+    act.append(ed,del);
+    li.append(a,el("div",`${deDate(e.date)} · ${nf(e.liter)} l · ${nf(e.cost)} € (${nf(e.ppl,3)} €/l)`,"sub"),act);
+    return li}));
+  if(!r.length)$("list").append(el("li","Noch keine Einträge. Trag oben deine erste Tankfüllung ein, sie ist der Startwert.","sub"));
+  $("xlsx").hidden=!(r.length&&window.XLSX);
+}
+function edit(e){
+  editId=e.id;$("formTitle").textContent="Eintrag ändern";$("cancel").hidden=false;
+  $("km").value=e.km;$("liter").value=String(e.liter).replace(".",",");$("mode").value="total";
+  $("preis").value=String(e.cost).replace(".",",");$("datum").value=e.date;$("teil").checked=e.partial;
+  say("");scrollTo({top:0});
+}
+function reset(){
+  editId=null;$("formTitle").textContent="Neue Tankfüllung";$("cancel").hidden=true;
+  $("km").value=$("liter").value=$("preis").value="";$("teil").checked=false;$("datum").value=today();
+  try{$("mode").value=localStorage.getItem("mode")||"total"}catch(e){}
+}
+$("cancel").onclick=()=>{reset();say("")};
+$("f").onsubmit=async ev=>{
+  ev.preventDefault();
+  const km=num($("km").value,true),liter=num($("liter").value),p=num($("preis").value),date=$("datum").value;
+  if(!(km>0&&liter>0&&p>0))return say("Bitte Kilometerstand, Liter und Preis als Zahlen eintragen.",true);
+  const others=items.filter(e=>e.id!==editId);
+  if(others.some(e=>e.km===km||(date&&e.date&&((e.date<date&&e.km>km)||(e.date>date&&e.km<km)))))
+    return say("Kilometerstand passt nicht zu Datum und früheren Einträgen. Bitte prüfen.",true);
+  const cost=Math.round(($("mode").value==="liter"?p*liter:p)*100)/100;
+  const entry={km,liter,cost,date,partial:$("teil").checked};
+  $("save").disabled=true;say("Wird gespeichert…");
+  try{
+    await (editId?col.doc(editId):col.doc("t"+Date.now())).set(entry);
+    reset();say("Gespeichert.");
+  }catch(x){say("Speichern hat nicht geklappt. Deine Eingaben stehen noch da, bitte erneut versuchen.",true)}
+  $("save").disabled=false;
+};
+$("xlsx").onclick=async()=>{
+  const head=["Datum","Kilometerstand","Liter","Kosten €","€ pro Liter","Nicht voll","Gefahrene km","Verbrauch l/100 km","Kosten €/100 km","Schnitt l/100 km"];
+  const n=v=>v==null?null:Math.round(v*1000)/1000;
+  const data=calc().map(e=>[deDate(e.date),e.km,e.liter,e.cost,n(e.ppl),e.partial?"x":"",e.dist,n(e.cons),n(e.c100),n(e.avg)]);
+  const ws=XLSX.utils.aoa_to_sheet([head,...data]);ws["!cols"]=head.map(h=>({wch:Math.max(12,h.length+2)}));
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Tanken");
+  const blob=new Blob([XLSX.write(wb,{type:"array",bookType:"xlsx"})],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+  const link=el("a");link.href=URL.createObjectURL(blob);link.download="Tankbuch_"+today()+".xlsx";
+  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),10000);
+  $("xmsg").textContent="Export erstellt.";
+};
+$("imp").onchange=async()=>{
+  const file=$("imp").files[0];if(!file)return;
+  try{
+    const wb=XLSX.read(await file.arrayBuffer(),{type:"array"});
+    const rows=XLSX.utils.sheet_to_json(wb.Sheets["Tanken"],{header:1}).slice(1);
+    const next=[...items];let n=0;
+    rows.forEach((z,i)=>{
+      const [d,km,liter,cost]=z;
+      if(!(km>0&&liter>0&&cost>0)||next.some(e=>e.km===km))return;
+      next.push({id:"i"+Date.now()+"-"+i,km,liter,cost,date:d?String(d).split(".").reverse().join("-"):"",partial:z[5]==="x"});n++;
+    });
+    persist(next);$("xmsg").textContent=n+" Einträge eingelesen.";
+  }catch(x){$("xmsg").textContent="Die Datei konnte nicht gelesen werden. Bitte eine exportierte Tankbuch-Datei wählen."}
+  $("imp").value="";
+};
+try{items=JSON.parse(localStorage.getItem(KEY))||[];$("save").disabled=false;say("")}
+catch(e){say("Speicher nicht verfügbar. Bitte nicht im privaten Modus öffnen.",true)}
+render();
+if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+</script>
+</body>
+</html>
