@@ -31,13 +31,16 @@ ul{list-style:none;margin:0;padding:0}li{border-top:1px solid var(--line);paddin
 .row{display:flex;justify-content:space-between;gap:8px}.sub{font-size:.85rem;color:var(--dim)}
 table{width:100%;border-collapse:collapse;font-size:.85rem}th,td{padding:5px 2px;text-align:right;border-top:1px solid var(--line)}th:first-child,td:first-child{text-align:left}th{color:var(--dim);font-weight:400}
 .warn{color:var(--amb);font-weight:600}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;position:sticky;top:0;background:var(--bg);padding:6px 0;z-index:1}nav button{padding:9px 2px;font-size:.85rem}nav button[aria-selected=true]{background:var(--acc);border-color:var(--acc);color:var(--onacc);font-weight:600}
+section[hidden]{display:none}
 .act{display:flex;gap:8px;margin-top:6px}.act button{padding:5px 10px;font-size:.85rem}
 </style>
 </head>
 <body>
 <main>
 <h1>Tankbuch</h1>
-<section>
+<nav role="tablist"><button type="button" role="tab" data-go="neu">Tanken</button><button type="button" role="tab" data-go="info">Übersicht</button><button type="button" role="tab" data-go="chart">Diagramme</button><button type="button" role="tab" data-go="log">Verlauf</button></nav>
+<section data-tab="neu">
 <h2 id="formTitle">Neue Tankfüllung</h2>
 <form id="f" novalidate>
 <label>Kilometerstand<input id="km" inputmode="numeric" autocomplete="off"></label>
@@ -48,29 +51,34 @@ table{width:100%;border-collapse:collapse;font-size:.85rem}th,td{padding:5px 2px
 <label class="wide">Tankstelle (optional)<input id="station" list="stations" autocomplete="off" maxlength="40"></label><datalist id="stations"></datalist>
 <label class="wide"><input id="teil" type="checkbox">Nicht vollgetankt</label>
 <button class="main wide" id="save" disabled>Speichern</button>
+<button type="button" class="wide" id="clear">Eingabe zurücksetzen</button>
 <button type="button" class="wide" id="cancel" hidden>Bearbeiten abbrechen</button>
 </form>
 <div id="msg" role="status">Daten werden geladen…</div>
 </section>
-<section>
+<section data-tab="info">
 <div class="sub">Durchschnittsverbrauch</div>
 <div class="big" id="avg">–</div>
 <div class="sub">Liter pro 100 km</div>
 <div id="trend" class="sub"></div>
 <dl class="stats" id="stats"></dl>
 </section>
-<section><h2>Monate und Jahre</h2><div id="months"></div></section>
-<section><h2>Literpreise</h2><div id="prices"></div></section>
-<section><h2>Verbrauch (l/100 km)</h2><div id="c1"></div></section>
-<section><h2>Preis pro Liter (€)</h2><div id="c2"></div></section>
-<section><h2>Kosten je Tankfüllung (€)</h2><div id="c3"></div></section>
-<section><h2>Gefahrene Kilometer</h2><div id="c4"></div></section>
-<section>
+<section data-tab="info"><h2>Jahreskilometer (1.1. bis 31.12.)</h2><div id="years"></div></section>
+<section data-tab="info"><h2>Monate und Jahre</h2><div id="months"></div></section>
+<section data-tab="info"><h2>Literpreise</h2><div id="prices"></div></section>
+<section data-tab="chart"><h2>Kosten pro Monat (€)</h2><div id="c5"></div></section>
+<section data-tab="chart"><h2>Verbrauch (l/100 km)</h2><div id="c1"></div></section>
+<section data-tab="chart"><h2>Preis pro Liter (€)</h2><div id="c2"></div></section>
+<section data-tab="chart"><h2>Kosten je Tankfüllung (€)</h2><div id="c3"></div></section>
+<section data-tab="chart"><h2>Gefahrene Kilometer</h2><div id="c4"></div></section>
+<section data-tab="log">
 <h2>Verlauf</h2>
 <ul id="list"></ul>
 <button class="wide" id="xlsx" hidden>Als Excel exportieren</button>
 <label style="margin-top:12px">Backup einlesen (exportierte Excel-Datei)<input id="imp" type="file" accept=".xlsx"></label>
 <div id="xmsg" class="sub" role="status"></div>
+<button type="button" class="wide err" id="reset" style="margin-top:12px">Alle Daten löschen</button>
+<div id="rmsg" class="sub" role="status"></div>
 </section>
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -140,6 +148,9 @@ function render(){
   chart($("c3"),r.map(e=>({x:short(e),y:e.cost})),0);
   chart($("c4"),r.filter(e=>e.dist!=null).map(e=>({x:short(e),y:e.dist})),0);
   extras(r);
+  chart($("c5"),group(r,7).map(x=>({x:x.k.slice(5,7)+"/"+x.k.slice(2,4),y:x.cost})),0);
+  const yk=yearKm(r);
+  $("years").replaceChildren(yk.length?table(["Jahr","Real km","Hochgerechnet km"],yk.map(x=>[x.y,nf(x.real,0),x.proj!=null?nf(x.proj,0):x.current?"ab 30 Tagen":"–"])):el("div","Noch keine Werte.","sub"));
   $("list").replaceChildren(...[...r].reverse().map(e=>{
     const li=el("li"),a=el("div",null,"row"),act=el("div",null,"act");
     a.append(el("strong",nf(e.km,0)+" km"),el("span",e.cons!=null?nf(e.cons)+" l/100 km":e.partial?"Teilfüllung":"–"));
@@ -200,7 +211,33 @@ function yearly(r){
   const a=d[0],b=d[d.length-1],days=(new Date(b.date)-new Date(a.date))/864e5;
   return days<30?null:(b.km-a.km)/days*365;
 }
+async function removeAll(){persist([])}
+function show(tab){
+  document.querySelectorAll("section[data-tab]").forEach(x=>x.hidden=x.dataset.tab!==tab);
+  document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-selected",b.dataset.go===tab));
+}
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>show(b.dataset.go));
+show("neu");
+// Jahreskilometer: real ab letztem Stand vor dem 1.1., Hochrechnung bis 31.12. (ab 30 Tagen Daten)
+function yearKm(r){
+  const d=r.filter(e=>e.date),now=today().slice(0,4);
+  return [...new Set(d.map(e=>e.date.slice(0,4)))].sort().reverse().map(y=>{
+    const inY=d.filter(e=>e.date.slice(0,4)===y),before=d.filter(e=>e.date.slice(0,4)<y);
+    const base=before.length?before[before.length-1]:inY[0],last=inY[inY.length-1];
+    const real=last.km-base.km,days=(new Date(last.date)-new Date(base.date))/864e5;
+    const rest=(new Date(y+"-12-31")-new Date(last.date))/864e5;
+    return {y,real,proj:y===now&&days>=30?real+real/days*rest:null,current:y===now};
+  });
+}
+let resetArmed=false;
+$("reset").onclick=async()=>{
+  if(!resetArmed){resetArmed=true;$("reset").textContent="Wirklich ALLES löschen? Nochmal tippen";setTimeout(()=>{resetArmed=false;$("reset").textContent="Alle Daten löschen"},5000);return}
+  resetArmed=false;$("reset").textContent="Alle Daten löschen";
+  try{await removeAll();reset();say("");$("rmsg").textContent="Alle Einträge wurden gelöscht."}
+  catch(x){$("rmsg").textContent="Löschen hat nicht geklappt. Bitte erneut versuchen."}
+};
 function edit(e){
+  show("neu");
   editId=e.id;$("formTitle").textContent="Eintrag ändern";$("cancel").hidden=false;
   $("km").value=e.km;$("liter").value=String(e.liter).replace(".",",");$("mode").value="total";
   $("preis").value=String(e.cost).replace(".",",");$("datum").value=e.date;$("teil").checked=e.partial;$("station").value=e.station||"";
@@ -211,6 +248,7 @@ function reset(){
   $("km").value=$("liter").value=$("preis").value=$("station").value="";$("teil").checked=false;$("datum").value=today();
   try{$("mode").value=localStorage.getItem("mode")||"total"}catch(e){}
 }
+$("clear").onclick=()=>{const was=editId;reset();editId=was;if(was){$("formTitle").textContent="Eintrag ändern";$("cancel").hidden=false}say("")};
 $("cancel").onclick=()=>{reset();say("")};
 $("f").onsubmit=async ev=>{
   ev.preventDefault();
