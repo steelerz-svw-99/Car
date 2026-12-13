@@ -57,6 +57,8 @@ ul{list-style:none;margin:0;padding:0}li{border-top:1px solid var(--line);paddin
 </section>
 <section><h2>Verbrauch (l/100 km)</h2><div id="c1"></div></section>
 <section><h2>Preis pro Liter (€)</h2><div id="c2"></div></section>
+<section><h2>Kosten je Tankfüllung (€)</h2><div id="c3"></div></section>
+<section><h2>Gefahrene Kilometer</h2><div id="c4"></div></section>
 <section>
 <h2>Verlauf</h2>
 <ul id="list"></ul>
@@ -70,6 +72,13 @@ ul{list-style:none;margin:0;padding:0}li{border-top:1px solid var(--line);paddin
 const $=id=>document.getElementById(id);
 const KEY="tankbuch-eintraege";
 let items=[],editId=null,armed=null;
+// Excel speichert Daten als Zahl (z. B. 46369) oder Text TT.MM.JJJJ -> JJJJ-MM-TT
+function isoDate(d){
+  const t=String(d??"").trim();if(!t)return "";
+  if(/^\d{5}(\.\d+)?$/.test(t))return new Date(Date.UTC(1899,11,30)+Math.floor(Number(t))*864e5).toISOString().slice(0,10);
+  const m=t.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  return m?m[3]+"-"+m[2].padStart(2,"0")+"-"+m[1].padStart(2,"0"):t;
+}
 // Speicher: nur auf diesem Gerät, in diesem Browser
 function persist(next){localStorage.setItem(KEY,JSON.stringify(next));items=next;render()}
 const col={doc:id=>({
@@ -104,7 +113,7 @@ function chart(host,data,d){
   const v=data.slice(-10),max=Math.max(...v.map(x=>x.y)),w=340,step=w/10;
   host.innerHTML=`<svg viewBox="0 0 ${w} 160" role="img" aria-label="Säulendiagramm">`+v.map((x,i)=>{
     const h=x.y/max*105,X=i*step+4,c=X+(step-8)/2;
-    return `<rect x="${X}" y="${135-h}" width="${step-8}" height="${h}" rx="3" fill="var(--${host.id==="c1"?"acc":"amb"})"/><text x="${c}" y="${129-h}" text-anchor="middle">${nf(x.y,d)}</text><text x="${c}" y="150" text-anchor="middle">${x.x}</text>`}).join("")+"</svg>";
+    return `<rect x="${X}" y="${135-h}" width="${step-8}" height="${h}" rx="3" fill="var(--${host.id==="c1"||host.id==="c4"?"acc":"amb"})"/><text x="${c}" y="${129-h}" text-anchor="middle">${nf(x.y,d)}</text><text x="${c}" y="150" text-anchor="middle">${x.x}</text>`}).join("")+"</svg>";
 }
 const short=e=>e.date?deDate(e.date).slice(0,6):"";
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
@@ -120,6 +129,8 @@ function render(){
   ].map(([k,v])=>{const d=el("div");d.append(el("dt",k),el("dd",v));return d}));
   chart($("c1"),r.filter(e=>e.cons!=null).map(e=>({x:short(e),y:e.cons})),1);
   chart($("c2"),r.map(e=>({x:short(e),y:e.ppl})),2);
+  chart($("c3"),r.map(e=>({x:short(e),y:e.cost})),0);
+  chart($("c4"),r.filter(e=>e.dist!=null).map(e=>({x:short(e),y:e.dist})),0);
   $("list").replaceChildren(...[...r].reverse().map(e=>{
     const li=el("li"),a=el("div",null,"row"),act=el("div",null,"act");
     a.append(el("strong",nf(e.km,0)+" km"),el("span",e.cons!=null?nf(e.cons)+" l/100 km":e.partial?"Teilfüllung":"–"));
@@ -184,13 +195,13 @@ $("imp").onchange=async()=>{
     rows.forEach((z,i)=>{
       const [d,km,liter,cost]=z;
       if(!(km>0&&liter>0&&cost>0)||next.some(e=>e.km===km))return;
-      next.push({id:"i"+Date.now()+"-"+i,km,liter,cost,date:d?String(d).split(".").reverse().join("-"):"",partial:z[5]==="x"});n++;
+      next.push({id:"i"+Date.now()+"-"+i,km,liter,cost,date:isoDate(d),partial:z[5]==="x"});n++;
     });
     persist(next);$("xmsg").textContent=n+" Einträge eingelesen.";
   }catch(x){$("xmsg").textContent="Die Datei konnte nicht gelesen werden. Bitte eine exportierte Tankbuch-Datei wählen."}
   $("imp").value="";
 };
-try{items=JSON.parse(localStorage.getItem(KEY))||[];$("save").disabled=false;say("")}
+try{items=(JSON.parse(localStorage.getItem(KEY))||[]).map(e=>({...e,date:isoDate(e.date)}));$("save").disabled=false;say("")}
 catch(e){say("Speicher nicht verfügbar. Bitte nicht im privaten Modus öffnen.",true)}
 render();
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
