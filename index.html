@@ -29,6 +29,8 @@ button:disabled{opacity:.5}
 svg{width:100%;height:auto;display:block}svg text{fill:var(--dim);font-size:11px}
 ul{list-style:none;margin:0;padding:0}li{border-top:1px solid var(--line);padding:10px 0}
 .row{display:flex;justify-content:space-between;gap:8px}.sub{font-size:.85rem;color:var(--dim)}
+table{width:100%;border-collapse:collapse;font-size:.85rem}th,td{padding:5px 2px;text-align:right;border-top:1px solid var(--line)}th:first-child,td:first-child{text-align:left}th{color:var(--dim);font-weight:400}
+.warn{color:var(--amb);font-weight:600}
 .act{display:flex;gap:8px;margin-top:6px}.act button{padding:5px 10px;font-size:.85rem}
 </style>
 </head>
@@ -43,6 +45,7 @@ ul{list-style:none;margin:0;padding:0}li{border-top:1px solid var(--line);paddin
 <label>Preis in €<input id="preis" inputmode="decimal" autocomplete="off"></label>
 <label>Preis ist<select id="mode"><option value="total">Gesamtbetrag</option><option value="liter">pro Liter</option></select></label>
 <label class="wide">Datum<input id="datum" type="date"></label>
+<label class="wide">Tankstelle (optional)<input id="station" list="stations" autocomplete="off" maxlength="40"></label><datalist id="stations"></datalist>
 <label class="wide"><input id="teil" type="checkbox">Nicht vollgetankt</label>
 <button class="main wide" id="save" disabled>Speichern</button>
 <button type="button" class="wide" id="cancel" hidden>Bearbeiten abbrechen</button>
@@ -53,8 +56,11 @@ ul{list-style:none;margin:0;padding:0}li{border-top:1px solid var(--line);paddin
 <div class="sub">Durchschnittsverbrauch</div>
 <div class="big" id="avg">–</div>
 <div class="sub">Liter pro 100 km</div>
+<div id="trend" class="sub"></div>
 <dl class="stats" id="stats"></dl>
 </section>
+<section><h2>Monate und Jahre</h2><div id="months"></div></section>
+<section><h2>Literpreise</h2><div id="prices"></div></section>
 <section><h2>Verbrauch (l/100 km)</h2><div id="c1"></div></section>
 <section><h2>Preis pro Liter (€)</h2><div id="c2"></div></section>
 <section><h2>Kosten je Tankfüllung (€)</h2><div id="c3"></div></section>
@@ -125,12 +131,15 @@ function render(){
   $("stats").replaceChildren(...[
     ["Letzter Verbrauch",lastCons?nf(lastCons.cons)+" l":"–"],["Kosten je 100 km",last&&last.avgCost!=null?nf(last.avgCost)+" €":"–"],
     ["Gefahrene km",r.length?nf(last.km-r[0].km,0):"–"],["Ausgaben gesamt",nf(cost)+" €"],
+    ["Kosten pro km",last&&last.avgCost!=null?nf(last.avgCost/100,3)+" €":"–"],
+    ["Hochrechnung pro Jahr",yearly(r)!=null&&last.avgCost!=null?nf(yearly(r)*last.avgCost/100,0)+" €":"ab 30 Tagen"],
     ["Liter gesamt",nf(lit)],["Ø Preis pro Liter",lit?nf(cost/lit,3)+" €":"–"]
   ].map(([k,v])=>{const d=el("div");d.append(el("dt",k),el("dd",v));return d}));
   chart($("c1"),r.filter(e=>e.cons!=null).map(e=>({x:short(e),y:e.cons})),1);
   chart($("c2"),r.map(e=>({x:short(e),y:e.ppl})),2);
   chart($("c3"),r.map(e=>({x:short(e),y:e.cost})),0);
   chart($("c4"),r.filter(e=>e.dist!=null).map(e=>({x:short(e),y:e.dist})),0);
+  extras(r);
   $("list").replaceChildren(...[...r].reverse().map(e=>{
     const li=el("li"),a=el("div",null,"row"),act=el("div",null,"act");
     a.append(el("strong",nf(e.km,0)+" km"),el("span",e.cons!=null?nf(e.cons)+" l/100 km":e.partial?"Teilfüllung":"–"));
@@ -142,20 +151,64 @@ function render(){
       try{await col.doc(e.id).delete();if(editId===e.id)reset();say("Eintrag gelöscht.")}catch(x){say("Löschen hat nicht geklappt. Bitte erneut versuchen.",true)}
     };
     act.append(ed,del);
-    li.append(a,el("div",`${deDate(e.date)} · ${nf(e.liter)} l · ${nf(e.cost)} € (${nf(e.ppl,3)} €/l)`,"sub"),act);
+    li.append(a,el("div",`${deDate(e.date)} · ${nf(e.liter)} l · ${nf(e.cost)} € (${nf(e.ppl,3)} €/l)${e.station?" · "+e.station:""}`,"sub"),act);
     return li}));
   if(!r.length)$("list").append(el("li","Noch keine Einträge. Trag oben deine erste Tankfüllung ein, sie ist der Startwert.","sub"));
   $("xlsx").hidden=!(r.length&&window.XLSX);
 }
+const sum=(a,k)=>a.reduce((s,e)=>s+(e[k]||0),0);
+function table(head,rows){
+  const t=el("table"),h=el("tr");head.forEach(x=>h.append(el("th",x)));t.append(h);
+  rows.forEach(r=>{const tr=el("tr");r.forEach(x=>tr.append(el("td",x)));t.append(tr)});return t;
+}
+function group(r,len){
+  const g={};r.filter(e=>e.date).forEach(e=>(g[e.date.slice(0,len)]??=[]).push(e));
+  return Object.keys(g).sort().map(k=>({k,cost:sum(g[k],"cost"),liter:sum(g[k],"liter"),dist:sum(g[k],"dist")}));
+}
+const monthName=k=>k.slice(5,7)+"/"+k.slice(0,4);
+function extras(r){
+  // Trend: letzter Verbrauch gegen den Schnitt davor
+  const full=r.filter(e=>e.cons!=null),t=$("trend");t.className="sub";
+  if(full.length<2)t.textContent="Trend ab zwei Verbrauchswerten.";
+  else{
+    const last=full[full.length-1],before=full[full.length-2].avg,p=(last.cons/before-1)*100;
+    t.textContent=(p>10?"Achtung: ":"")+"Letzte Füllung "+nf(Math.abs(p),1)+" % "+(p>=0?"über":"unter")+" deinem bisherigen Schnitt."+(p>10?" Prüf den Reifendruck und beobachte die nächste Füllung.":"");
+    if(p>10)t.className="warn";
+  }
+  // Monate (letzte 12) und Jahre
+  const m=group(r,7),y=group(r,4),box=$("months");
+  if(!m.length)box.replaceChildren(el("div","Noch keine Werte.","sub"));
+  else{
+    const rows=m.map((x,i)=>{
+      const p=m[i-1],d=p?x.cost-p.cost:null;
+      return [monthName(x.k),nf(x.cost)+" €",d==null?"–":(d>0?"+":"")+nf(d)+" €",nf(x.dist,0),nf(x.liter,1)]}).slice(-12).reverse();
+    box.replaceChildren(table(["Monat","Kosten","Veränderung","km","Liter"],rows),table(["Jahr","Kosten","km","Liter"],y.reverse().map(x=>[x.k,nf(x.cost)+" €",nf(x.dist,0),nf(x.liter,1)])));
+  }
+  // Literpreise
+  const pb=$("prices");
+  if(!r.length){pb.replaceChildren(el("div","Noch keine Werte.","sub"));return}
+  const byP=[...r].sort((a,b)=>a.ppl-b.ppl),info=e=>[nf(e.ppl,3)+" €",deDate(e.date),e.station||"–"];
+  const st={};r.filter(e=>e.station).forEach(e=>(st[e.station]??=[]).push(e));
+  const list=Object.entries(st).map(([n,a])=>[n,sum(a,"cost")/sum(a,"liter"),a.length]).sort((a,b)=>a[1]-b[1]);
+  pb.replaceChildren(table(["","€/l","Datum","Tankstelle"],[["Günstigster",...info(byP[0])],["Teuerster",...info(byP[byP.length-1])],["Schnitt",nf(sum(r,"cost")/sum(r,"liter"),3)+" €","",""]]));
+  if(list.length)pb.append(table(["Tankstelle","Ø €/l","Besuche"],list.map(([n,p,c])=>[n,nf(p,3)+" €",String(c)])));
+  $("stations").replaceChildren(...list.map(([n])=>{const o=el("option");o.value=n;return o}));
+}
+// Hochrechnung aufs Jahr, erst ab 30 Tagen Daten sinnvoll
+function yearly(r){
+  const d=r.filter(e=>e.date);if(d.length<2)return null;
+  const a=d[0],b=d[d.length-1],days=(new Date(b.date)-new Date(a.date))/864e5;
+  return days<30?null:(b.km-a.km)/days*365;
+}
 function edit(e){
   editId=e.id;$("formTitle").textContent="Eintrag ändern";$("cancel").hidden=false;
   $("km").value=e.km;$("liter").value=String(e.liter).replace(".",",");$("mode").value="total";
-  $("preis").value=String(e.cost).replace(".",",");$("datum").value=e.date;$("teil").checked=e.partial;
+  $("preis").value=String(e.cost).replace(".",",");$("datum").value=e.date;$("teil").checked=e.partial;$("station").value=e.station||"";
   say("");scrollTo({top:0});
 }
 function reset(){
   editId=null;$("formTitle").textContent="Neue Tankfüllung";$("cancel").hidden=true;
-  $("km").value=$("liter").value=$("preis").value="";$("teil").checked=false;$("datum").value=today();
+  $("km").value=$("liter").value=$("preis").value=$("station").value="";$("teil").checked=false;$("datum").value=today();
   try{$("mode").value=localStorage.getItem("mode")||"total"}catch(e){}
 }
 $("cancel").onclick=()=>{reset();say("")};
@@ -167,7 +220,7 @@ $("f").onsubmit=async ev=>{
   if(others.some(e=>e.km===km||(date&&e.date&&((e.date<date&&e.km>km)||(e.date>date&&e.km<km)))))
     return say("Kilometerstand passt nicht zu Datum und früheren Einträgen. Bitte prüfen.",true);
   const cost=Math.round(($("mode").value==="liter"?p*liter:p)*100)/100;
-  const entry={km,liter,cost,date,partial:$("teil").checked};
+  const entry={km,liter,cost,date,partial:$("teil").checked,station:$("station").value.trim()};
   $("save").disabled=true;say("Wird gespeichert…");
   try{
     await (editId?col.doc(editId):col.doc("t"+Date.now())).set(entry);
@@ -176,11 +229,12 @@ $("f").onsubmit=async ev=>{
   $("save").disabled=false;
 };
 $("xlsx").onclick=async()=>{
-  const head=["Datum","Kilometerstand","Liter","Kosten €","€ pro Liter","Nicht voll","Gefahrene km","Verbrauch l/100 km","Kosten €/100 km","Schnitt l/100 km"];
+  const head=["Datum","Kilometerstand","Liter","Kosten €","Nicht voll","€ pro Liter","Gefahrene km","Verbrauch l/100 km","Kosten €/100 km","Schnitt l/100 km","Tankstelle"];
   const n=v=>v==null?null:Math.round(v*1000)/1000;
-  const data=calc().map(e=>[deDate(e.date),e.km,e.liter,e.cost,n(e.ppl),e.partial?"x":"",e.dist,n(e.cons),n(e.c100),n(e.avg)]);
+  const data=calc().map(e=>[deDate(e.date),e.km,e.liter,e.cost,e.partial?"x":"",n(e.ppl),e.dist,n(e.cons),n(e.c100),n(e.avg),e.station||""]);
   const ws=XLSX.utils.aoa_to_sheet([head,...data]);ws["!cols"]=head.map(h=>({wch:Math.max(12,h.length+2)}));
   const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Tanken");
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([["Monat","Kosten €","Kilometer","Liter"],...group(calc(),7).map(x=>[monthName(x.k),n(x.cost),x.dist,n(x.liter)])]),"Monate");
   const blob=new Blob([XLSX.write(wb,{type:"array",bookType:"xlsx"})],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
   const link=el("a");link.href=URL.createObjectURL(blob);link.download="Tankbuch_"+today()+".xlsx";
   document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),10000);
@@ -190,12 +244,13 @@ $("imp").onchange=async()=>{
   const file=$("imp").files[0];if(!file)return;
   try{
     const wb=XLSX.read(await file.arrayBuffer(),{type:"array"});
-    const rows=XLSX.utils.sheet_to_json(wb.Sheets["Tanken"],{header:1}).slice(1);
+    const rows=XLSX.utils.sheet_to_json(wb.Sheets["Tanken"],{header:1});
+    const pi=(rows[0]||[]).indexOf("Nicht voll"),teil=pi<0?4:pi,si=(rows[0]||[]).indexOf("Tankstelle");
     const next=[...items];let n=0;
     rows.forEach((z,i)=>{
       const [d,km,liter,cost]=z;
       if(!(km>0&&liter>0&&cost>0)||next.some(e=>e.km===km))return;
-      next.push({id:"i"+Date.now()+"-"+i,km,liter,cost,date:isoDate(d),partial:z[5]==="x"});n++;
+      next.push({id:"i"+Date.now()+"-"+i,km,liter,cost,date:isoDate(d),partial:z[teil]==="x",station:si<0?"":String(z[si]??"")});n++;
     });
     persist(next);$("xmsg").textContent=n+" Einträge eingelesen.";
   }catch(x){$("xmsg").textContent="Die Datei konnte nicht gelesen werden. Bitte eine exportierte Tankbuch-Datei wählen."}
